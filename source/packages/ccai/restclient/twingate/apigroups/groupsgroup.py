@@ -46,6 +46,7 @@ def _group_from_node(*, node: Dict[str, Any]) -> TwingateGroup:
         group_id=node.get("id", ""),
         name=node.get("name", ""),
         user_ids=[],
+        group_type=node.get("type"),
     )
     return rtnval
 

@@ -21,9 +21,9 @@ credential, so that auth is a closed problem inside the client.
 
 #### Acceptance Criteria
 
-1. WHEN the consumer constructs `TwingateClient(host=..., credential=<TwingateServiceAccountCredential>)` THE SYSTEM SHALL accept the credential and use the API token as a Bearer header.
+1. WHEN the consumer constructs `TwingateClient(host=..., credential=<TwingateServiceAccountCredential>)` THE SYSTEM SHALL accept the credential and send the API token in the `X-API-KEY` header (no `Authorization` header and no `X-Network-Slug` header).
 2. IF the credential is any other `BaseCredential` subclass THEN THE SYSTEM SHALL raise `ConfigurationError` at construction time.
-3. THE SYSTEM SHALL derive the GraphQL endpoint URL from the credential's network slug.
+3. THE SYSTEM SHALL derive the GraphQL endpoint URL from the credential's network slug: `https://<slug>.twingate.com/api/graphql/`.
 
 ### Requirement 2: IVPNControlPlane Conformance
 
@@ -54,6 +54,9 @@ don't write provider-specific logic at the call site.
 
 1. WHEN `apply_acl` is invoked THE SYSTEM SHALL parse `acl_doc` as a Tailscale-shaped flat-ACL JSON document.
 2. THE SYSTEM SHALL translate the parsed document into a three-phase plan: (a) resources to ensure/update/delete, (b) groups to ensure/update/delete, (c) resource-group assignments to ensure/delete.
+2a. THE SYSTEM SHALL NOT delete resources or groups the document does not mention, nor remove assignments involving them, unless the caller passes `prune=True` (decision D35, MYT-177). Without `prune`, only assignments between a resource and a group that the document declares are removed when no rule grants them.
+2b. THE SYSTEM SHALL NOT delete Twingate-managed groups (`SYSTEM` / `SYNCED` group types, e.g. `Everyone`), even with `prune=True`.
+2c. THE SYSTEM SHALL read the current state from every page of the paginated queries (MYT-101).
 3. THE SYSTEM SHALL execute the three phases in order, pausing `mutation_dependency_pause_seconds` between phases.
 4. WHEN the same `acl_doc` is applied twice THE SYSTEM SHALL produce zero mutations on the second call (idempotence).
 5. IF the parsed document is malformed THEN THE SYSTEM SHALL raise `SemanticError` with the malformation detail and SHALL NOT execute any mutation.

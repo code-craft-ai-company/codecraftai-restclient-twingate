@@ -210,3 +210,61 @@ def test_twingatedevice_to_vpndevicerecord_preserves_shared(
     testbase.assert_equal(
         rebuilt.last_connected_at, device.last_connected_at)
     return
+
+
+# ----------------------------------------------------------------------
+# Paging and token redaction
+# ----------------------------------------------------------------------
+
+
+def test_connector_lookup_reads_every_page() -> None:
+    # MYT-101: a connector on a later page still resolves.
+    first = {"data": {"connectors": {
+        "edges": [{"node": {"id": "C1", "name": "other", "state": "ALIVE",
+                            "remoteNetwork": {"id": "RN1"}}}],
+        "pageInfo": {"hasNextPage": True, "endCursor": "c1"}}}}
+    second = _connectors_page([
+        {"id": "C2", "name": "edge", "state": "ALIVE",
+         "remoteNetwork": {"id": "RN1"}}])
+    tokens = {"data": {"connectorGenerateTokens": {
+        "ok": True, "error": None,
+        "connectorTokens": {"accessToken": "AT", "refreshToken": "RT"}}}}
+    client = make_client(scripted_payloads=[first, second, tokens])
+    result = client.mint_authkey(
+        reusable=False, ephemeral=False, tags=["edge"],
+        ttl_seconds=3600, aspects=no_pause_aspects())
+    testbase.assert_equal(result, "AT:RT")
+    return
+
+
+def test_list_devices_reads_every_page() -> None:
+    # MYT-101: list_devices returns devices from every page.
+    first = {"data": {"devices": {
+        "edges": [{"node": {"id": "D1", "name": "one"}}],
+        "pageInfo": {"hasNextPage": True, "endCursor": "d1"}}}}
+    second = _devices_page([{"id": "D2", "name": "two"}])
+    client = make_client(scripted_payloads=[first, second])
+    records = client.list_devices(aspects=no_pause_aspects())
+    testbase.assert_equal([r.device_id for r in records], ["D1", "D2"])
+    return
+
+
+def test_incomplete_token_pair_error_does_not_carry_the_token() -> None:
+    # MYT-671: the valid half of an incomplete pair is not copied into the
+    # exception message or its response body.
+    connectors = _connectors_page([
+        {"id": "C1", "name": "edge", "state": "ALIVE",
+         "remoteNetwork": {"id": "RN1"}}])
+    tokens = {"data": {"connectorGenerateTokens": {
+        "ok": True, "error": None,
+        "connectorTokens": {"accessToken": "VALID-ACCESS-SECRET",
+                            "refreshToken": None}}}}
+    client = make_client(scripted_payloads=[connectors, tokens])
+    with testbase.raises(VPNControlPlaneAuthKeyError) as excinfo:
+        client.mint_authkey(
+            reusable=False, ephemeral=False, tags=["edge"],
+            ttl_seconds=3600, aspects=no_pause_aspects())
+    text = str(excinfo.value) + str(vars(excinfo.value))
+    testbase.assert_true("VALID-ACCESS-SECRET" not in text)
+    testbase.assert_true("refreshToken" in text)
+    return

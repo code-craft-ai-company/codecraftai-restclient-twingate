@@ -19,7 +19,8 @@ Generated output is **checked in**. CI does not regenerate.
 │                                                                    │
 │   ┌──────────────────────────────────────────────────────────┐    │
 │   │ Introspector                                              │    │
-│   │   POST https://<slug>.twingate.com/api/graphql/v1         │    │
+│   │   POST https://<slug>.twingate.com/api/graphql/           │    │
+│   │   header: X-API-KEY: <api-token>                          │    │
 │   │   body: { query: "{ __schema { types {...} ... } }" }     │    │
 │   │   → schema.json under _spec/                              │    │
 │   └──────────────────────────────────────────────────────────┘    │

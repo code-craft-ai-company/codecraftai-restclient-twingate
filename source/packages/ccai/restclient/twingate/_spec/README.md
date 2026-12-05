@@ -23,8 +23,8 @@ full live introspection dump.
 A maintainer with a live Twingate network can produce the authoritative dump:
 
 ```
-python -m ccai.restclient.twingate._codegen.import_schema \
-    --network <slug> --token <api-token>
+TWINGATE_API_TOKEN=<api-token> \
+    python -m ccai.restclient.twingate._codegen.import_schema --network <slug>
 ```
 
 That rewrites `schema.json` + `schema.sha256` and the emitter

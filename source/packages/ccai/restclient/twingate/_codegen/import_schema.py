@@ -7,8 +7,13 @@
     Run by hand against a real Twingate network when the upstream schema
     changes::
 
-        python -m ccai.restclient.twingate._codegen.import_schema \\
-            --network <slug> --token <api-token>
+        TWINGATE_API_TOKEN=<api-token> \\
+            python -m ccai.restclient.twingate._codegen.import_schema \\
+            --network <slug>
+
+    The API token is read from the ``TWINGATE_API_TOKEN`` environment
+    variable so it does not appear in the process list or shell history.
+    ``--token`` is still accepted as an override but is discouraged.
 
     See the "Codegen Decision" section of ``AGENTS.md`` — at the time of
     package authoring no live Twingate network was available, so the
@@ -36,6 +41,10 @@ from typing import Any, Dict
 import requests
 
 from ccai.errors.exceptions import ConfigurationError
+
+
+# The environment variable the API token is read from.
+API_TOKEN_ENV_VAR = "TWINGATE_API_TOKEN"
 
 
 # The canonical GraphQL introspection query. Trimmed to the fields the
@@ -81,11 +90,12 @@ def introspect(*, network_slug: str, api_token: str,
         :raises: :class:`ConfigurationError` when the upstream response is
             non-200 or carries GraphQL ``errors``.
     """
-    endpoint = f"https://{network_slug}.twingate.com/api/graphql/v1"
+    # The Twingate Admin API endpoint is un-versioned and authenticates
+    # with the token in the X-API-KEY header.
+    endpoint = f"https://{network_slug}.twingate.com/api/graphql/"
 
     headers = {
-        "Authorization": f"Bearer {api_token}",
-        "X-Network-Slug": network_slug,
+        "X-API-KEY": api_token,
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
@@ -162,11 +172,19 @@ def main() -> int:
     parser.add_argument(
         "--network", required=True, help="Twingate network slug.")
     parser.add_argument(
-        "--token", required=True,
-        help="Twingate service-account API token.")
+        "--token", required=False, default=None,
+        help="Twingate service-account API token. Discouraged: a token on "
+             "the command line is visible in the process list and shell "
+             f"history; set {API_TOKEN_ENV_VAR} instead.")
     args = parser.parse_args()
 
-    payload = introspect(network_slug=args.network, api_token=args.token)
+    api_token = args.token
+    if api_token is None or len(api_token) == 0:
+        api_token = os.environ.get(API_TOKEN_ENV_VAR, "")
+    if len(api_token) == 0:
+        parser.error(f"no API token: set {API_TOKEN_ENV_VAR} (or pass --token).")
+
+    payload = introspect(network_slug=args.network, api_token=api_token)
     digest = save_schema(payload=payload)
 
     print(f"Twingate schema saved. SHA-256: {digest}")
@@ -179,4 +197,4 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["INTROSPECTION_QUERY", "introspect", "save_schema", "main"]
+__all__ = ["API_TOKEN_ENV_VAR", "INTROSPECTION_QUERY", "introspect", "save_schema", "main"]

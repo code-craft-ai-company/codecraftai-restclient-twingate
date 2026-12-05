@@ -4,7 +4,8 @@
 
 `TwingateClient` is a `RestClientBase` subclass that POSTs GraphQL bodies to a
 single endpoint. The endpoint URL is derived from the credential's network slug
-(`https://<slug>.twingate.com/api/graphql/v1`). All requests share auth, headers,
+(`https://<slug>.twingate.com/api/graphql/`) and the API token is sent in the
+`X-API-KEY` header. All requests share auth, headers,
 and aspects via the base.
 
 The client implements `IVPNControlPlane` from `codecraftai-interfaces`. Once published,
@@ -18,7 +19,7 @@ one-line re-export shim emitting `DeprecationWarning` for one release cycle.
 │ TwingateClient(RestClientBase)                              │
 │                                                             │
 │   credential: TwingateServiceAccountCredential              │
-│   endpoint:   https://<slug>.twingate.com/api/graphql/v1    │
+│   endpoint:   https://<slug>.twingate.com/api/graphql/      │
 │                                                             │
 │   .resources       → ResourcesGroup                         │
 │   .groups          → GroupsGroup                            │
@@ -50,14 +51,14 @@ translator below converges arbitrary input documents to a Twingate state.
 INPUT: acl_doc (Tailscale-shaped)
        — parse into intermediate Resources, Groups, Edges
 
-CURRENT: read existing state via three list operations
+CURRENT: read existing state via three all-pages iterations
          → current_resources, current_groups, current_edges
 
 PHASE 1 — Resources
   desired_resources = set(intermediate.resources)
   for r in desired_resources - current_resources: create
   for r in desired_resources ∩ current_resources where attrs differ: update
-  for r in current_resources - desired_resources: delete
+  for r in current_resources - desired_resources: delete   (only when prune=True)
 
   pause(mutation_dependency_pause_seconds)
 
@@ -71,6 +72,8 @@ PHASE 3 — Resource-Group Assignments (edges)
   desired_edges = set(intermediate.edges)
   for e in desired_edges - current_edges: resource_access_add(...)
   for e in current_edges - desired_edges: resource_access_remove(...)
+      (without prune=True: only edges whose resource AND group the document declares;
+       SYSTEM/SYNCED groups are never deleted)
 ```
 
 Idempotence is achieved by the set-diff: a second `apply_acl` with the same input

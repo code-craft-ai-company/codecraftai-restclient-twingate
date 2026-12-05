@@ -36,6 +36,45 @@ from ccai.restclient.twingate.mutations.build_connector_mutations import (
 )
 
 
+# Shown in place of a connector token in error messages and response bodies.
+REDACTED_TOKEN = "(hidden)"
+
+
+def _redact_tokens(*, value: Any) -> Any:
+    """
+        Return a copy of a decoded GraphQL payload (or part of one) with the
+        values inside every ``connectorTokens`` block replaced, so an error
+        raised about a token response never carries a usable token.  Only
+        whether each token was present (``(hidden)``) or null (``None``) is
+        kept.
+
+        :param value: The decoded payload, or a part of it.
+
+        :returns: The redacted copy.
+    """
+    if isinstance(value, dict):
+        rtnval: Any = {}
+        for key, item in value.items():
+            if key == "connectorTokens" and isinstance(item, dict):
+                hidden = {}
+                for token_key, token_value in item.items():
+                    if token_value is None:
+                        hidden[token_key] = None
+                    else:
+                        hidden[token_key] = REDACTED_TOKEN
+                rtnval[key] = hidden
+            else:
+                rtnval[key] = _redact_tokens(value=item)
+        return rtnval
+
+    if isinstance(value, list):
+        rtnval = [_redact_tokens(value=item) for item in value]
+        return rtnval
+
+    rtnval = value
+    return rtnval
+
+
 def _connector_from_node(*, node: Dict[str, Any]) -> TwingateConnector:
     """
         Project a GraphQL ``Connector`` node dictionary into a
@@ -195,48 +234,52 @@ class ConnectorsGroup(RestApiGroup):
         request_body = build_connectorgeneratetokens(connector_id=connector_id)
         payload = self.client.graphql_call(body=request_body, aspects=aspects)
 
+        # Error messages and response bodies carry this copy, never the
+        # tokens themselves (MYT-671).
+        redacted = _redact_tokens(value=payload)
+
         errors = payload.get("errors")
         if errors is not None and len(errors) > 0:
             err_msg_lines = [
                 "Twingate connectorGenerateTokens returned top-level errors.",
                 f"CONNECTOR_ID: {connector_id}",
-                f"ERRORS: {errors}",
+                f"ERRORS: {_redact_tokens(value=errors)}",
             ]
             err_msg = os.linesep.join(err_msg_lines)
             raise VPNControlPlaneAuthKeyError(
-                err_msg, response_body=str(payload))
+                err_msg, response_body=str(redacted))
 
         data = payload.get("data")
         if data is None:
             err_msg_lines = [
                 "Twingate connectorGenerateTokens returned no 'data'.",
-                f"PAYLOAD: {payload}",
+                f"PAYLOAD: {redacted}",
             ]
             err_msg = os.linesep.join(err_msg_lines)
             raise VPNControlPlaneAuthKeyError(
-                err_msg, response_body=str(payload))
+                err_msg, response_body=str(redacted))
 
         result = data.get("connectorGenerateTokens")
         if result is None or result.get("ok") is not True:
             err_msg_lines = [
                 "Twingate connectorGenerateTokens did not succeed.",
                 f"CONNECTOR_ID: {connector_id}",
-                f"RESULT: {result}",
+                f"RESULT: {_redact_tokens(value=result)}",
             ]
             err_msg = os.linesep.join(err_msg_lines)
             raise VPNControlPlaneAuthKeyError(
-                err_msg, response_body=str(payload))
+                err_msg, response_body=str(redacted))
 
         tokens = result.get("connectorTokens")
         if tokens is None:
             err_msg_lines = [
                 "Twingate connectorGenerateTokens returned ok=True but no "
                 "tokens.",
-                f"PAYLOAD: {payload}",
+                f"PAYLOAD: {redacted}",
             ]
             err_msg = os.linesep.join(err_msg_lines)
             raise VPNControlPlaneAuthKeyError(
-                err_msg, response_body=str(payload))
+                err_msg, response_body=str(redacted))
 
         access_token = tokens.get("accessToken")
         refresh_token = tokens.get("refreshToken")
@@ -244,11 +287,11 @@ class ConnectorsGroup(RestApiGroup):
             err_msg_lines = [
                 "Twingate connectorGenerateTokens returned an incomplete "
                 "token pair.",
-                f"PAYLOAD: {payload}",
+                f"PAYLOAD: {redacted}",
             ]
             err_msg = os.linesep.join(err_msg_lines)
             raise VPNControlPlaneAuthKeyError(
-                err_msg, response_body=str(payload))
+                err_msg, response_body=str(redacted))
 
         rtnval = {
             "access_token": access_token,
