@@ -14,7 +14,7 @@ __copyright__ = "Copyright 2025, Code Craft AI LLC"
 __credits__ = []
 
 
-from typing import List
+from typing import List, Optional
 
 from ccai.restclient.base.schemaobject import SchemaObject
 from ccai.restclient.base.schemafield import Field
@@ -27,12 +27,17 @@ class TwingateGroup(SchemaObject):
         :var group_id: Provider-assigned stable identifier.
         :var name: Display name of the group.
         :var user_ids: Identifiers of users in the group.
+        :var group_type: The Twingate ``GroupType`` (``MANUAL``, ``SYNCED``
+            or ``SYSTEM``), or ``None`` when the query did not return it.
     """
 
     group_id: str = Field(str, required=True, description="Group id.")
     name: str = Field(str, required=True, description="Group display name.")
     user_ids: List[str] = Field(
         list, required=False, description="Member user identifiers.")
+    group_type: Optional[str] = Field(
+        str, required=False, default=None,
+        description="Twingate GroupType: MANUAL, SYNCED or SYSTEM.")
 
 
 __all__ = ["TwingateGroup"]

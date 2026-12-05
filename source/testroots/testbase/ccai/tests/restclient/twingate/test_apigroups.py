@@ -6,6 +6,8 @@
     - IVPNControlPlane isinstance conformance
 """
 
+import requests_mock
+
 from ccai import testbase
 
 from ccai.errors.exceptions import ConfigurationError
@@ -65,13 +67,16 @@ def test_rejects_wrong_credential() -> None:
         TwingateClient(credential=wrong)
     return
 
-def test_authenticate_sets_bearer_header() -> None:
+def test_authenticate_sets_api_key_header() -> None:
+    # MYT-178 (D36): the Twingate Admin API reads the token from the
+    # X-API-KEY header; it does not accept "Authorization: Bearer" and
+    # has no X-Network-Slug header.
     client = TwingateClient(credential=make_credential())
     client.authenticate()
-    auth = client._session.headers["Authorization"]
-    testbase.assert_equal(auth, "Bearer tg-svc-test-token")
-    testbase.assert_equal(
-        client._session.headers["X-Network-Slug"], "acme")
+    headers = client._session.headers
+    testbase.assert_equal(headers["X-API-KEY"], "tg-svc-test-token")
+    testbase.assert_true("Authorization" not in headers)
+    testbase.assert_true("X-Network-Slug" not in headers)
     return
 
 def test_isinstance_ivpncontrolplane() -> None:
@@ -79,8 +84,32 @@ def test_isinstance_ivpncontrolplane() -> None:
     testbase.assert_true(isinstance(client, IVPNControlPlane))
     return
 
-def test_graphql_leaf_versioned() -> None:
-    testbase.assert_equal(GRAPHQL_LEAF, "/api/graphql/v1")
+def test_graphql_leaf_is_the_documented_endpoint() -> None:
+    # MYT-178 (D36): the endpoint is un-versioned, trailing slash included.
+    testbase.assert_equal(GRAPHQL_LEAF, "/api/graphql/")
+    return
+
+def test_request_shape_on_the_wire() -> None:
+    # MYT-178 (D36): a real session (no fake) is driven through
+    # requests-mock so the URL and headers are the ones requests would
+    # send: POST https://<slug>.twingate.com/api/graphql/ with the token
+    # in X-API-KEY and nothing else that identifies the caller.
+    payload = {"data": {"devices": _page([])}}
+    client = TwingateClient(credential=make_credential())
+    with requests_mock.Mocker() as mock:
+        mock.post("https://acme.twingate.com/api/graphql/",
+                  status_code=200, json=payload)
+        result = client.devices.list(aspects=no_pause_aspects())
+        sent = mock.last_request
+        call_count = mock.call_count
+    testbase.assert_equal(result, [])
+    testbase.assert_equal(call_count, 1)
+    testbase.assert_equal(sent.method, "POST")
+    testbase.assert_equal(sent.url, "https://acme.twingate.com/api/graphql/")
+    testbase.assert_equal(sent.headers["X-API-KEY"], "tg-svc-test-token")
+    testbase.assert_true("Authorization" not in sent.headers)
+    testbase.assert_true("X-Network-Slug" not in sent.headers)
+    testbase.assert_equal(sent.json()["operationName"], "ListDevices")
     return
 
 

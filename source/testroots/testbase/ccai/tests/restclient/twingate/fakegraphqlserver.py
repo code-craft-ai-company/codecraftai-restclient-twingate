@@ -80,16 +80,19 @@ class FakeGraphQLServer:
             "remoteNetworkId": remote_network_id}
         return resource_id
 
-    def seed_group(self, *, name: str) -> str:
+    def seed_group(self, *, name: str, group_type: str = "MANUAL") -> str:
         """
             Seed an existing group into server state.
 
             :param name: Group name.
+            :param group_type: The Twingate ``GroupType`` (``MANUAL``,
+                ``SYNCED`` or ``SYSTEM``).
 
             :returns: The assigned group id.
         """
         group_id = self._mint_id(prefix="G")
-        self._groups[group_id] = {"id": group_id, "name": name}
+        self._groups[group_id] = {"id": group_id, "name": name,
+                                  "type": group_type}
         return group_id
 
     def seed_assignment(self, *, group_id: str, resource_id: str) -> None:
@@ -230,7 +233,8 @@ class FakeGraphQLServer:
         for group_id in sorted(self._groups.keys()):
             group = self._groups[group_id]
             edges.append({"node": {
-                "id": group["id"], "name": group["name"]}})
+                "id": group["id"], "name": group["name"],
+                "type": group.get("type", "MANUAL")}})
         rtnval = {"data": {"groups": {
             "edges": edges,
             "pageInfo": {"hasNextPage": False, "endCursor": None}}}}

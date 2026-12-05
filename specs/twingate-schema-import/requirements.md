@@ -26,7 +26,8 @@ Twingate network and dumps the schema, so that re-syncing is mechanical.
 
 1. WHEN the maintainer invokes the import script with a network slug + API token
    THE SYSTEM SHALL POST a GraphQL introspection query to
-   `https://<slug>.twingate.com/api/graphql/v1` and save the response under
+   `https://<slug>.twingate.com/api/graphql/` (API token in the `X-API-KEY`
+   header) and save the response under
    `source/packages/ccai/restclient/twingate/_spec/schema.json`.
 2. WHEN the upstream response is non-200 or contains GraphQL `errors` THE SYSTEM
    SHALL raise `ConfigurationError` with the network slug, status, and error payload

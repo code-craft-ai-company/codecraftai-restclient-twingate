@@ -27,7 +27,7 @@ GROUPS_QUERY = (
     "query ListGroups($after: String) {"
     " groups(after: $after) {"
     " pageInfo { endCursor hasNextPage }"
-    " edges { node { id name } }"
+    " edges { node { id name type } }"
     " } }"
 )
 

@@ -15,6 +15,7 @@ __credits__ = []
 
 
 import os
+import re
 
 from typing import Any, Dict, List
 
@@ -24,6 +25,11 @@ from ccai.restclient.twingate.acltranslator.intermediate import (
     IntermediateResource, IntermediateGroup, IntermediateEdge,
     IntermediateModel
 )
+
+
+# The port part of a Tailscale dst token: '*', a port, a 'low-high' range,
+# or a comma-separated list of ports and ranges.
+DST_PORT_SELECTOR = re.compile(r"^(\*|\d+(-\d+)?(,\d+(-\d+)?)*)$")
 
 
 def parse_acl_document(*, acl_doc: Dict[str, Any],
@@ -238,7 +244,10 @@ def _parse_acls(*, acl_doc: Dict[str, Any], resource_names: set,
             raise SemanticError(err_msg)
 
         for src_entry in src_list:
-            group_name = _strip_dst_port(value=src_entry)
+            # A src token names a group; it carries no port selector, and
+            # the canonical Tailscale spelling 'group:<name>' contains a
+            # colon, so the token is looked up as written.
+            group_name = _require_token(value=src_entry)
             if group_name not in group_names:
                 err_msg_lines = [
                     "Twingate apply_acl rule 'src' references an undeclared "
@@ -273,16 +282,16 @@ def _parse_acls(*, acl_doc: Dict[str, Any], resource_names: set,
     return rtnval
 
 
-def _strip_dst_port(*, value: Any) -> str:
+def _require_token(*, value: Any) -> str:
     """
-        Strip a trailing ``:port`` selector from a Tailscale ``dst`` /
-        ``src`` token, returning the bare name.
+        Check that a rule token is a non-empty string.
 
         :param value: The raw rule token.
 
-        :returns: The token with any trailing ``:port`` removed.
+        :returns: The token, unchanged.
 
-        :raises: :class:`SemanticError` when ``value`` is not a string.
+        :raises: :class:`SemanticError` when ``value`` is not a non-empty
+            string.
     """
     if not isinstance(value, str) or len(value) == 0:
         err_msg_lines = [
@@ -293,11 +302,30 @@ def _strip_dst_port(*, value: Any) -> str:
         err_msg = os.linesep.join(err_msg_lines)
         raise SemanticError(err_msg)
 
-    colon_index = value.rfind(":")
+    rtnval = value
+    return rtnval
+
+
+def _strip_dst_port(*, value: Any) -> str:
+    """
+        Strip a trailing ``:<ports>`` selector from a Tailscale ``dst``
+        token, returning the bare name.  Only a port selector is stripped
+        (``*``, a port, a ``low-high`` range or a comma list of those), so a
+        name that itself contains a colon, such as ``tag:web``, is kept.
+
+        :param value: The raw rule token.
+
+        :returns: The token with any trailing ``:<ports>`` removed.
+
+        :raises: :class:`SemanticError` when ``value`` is not a string.
+    """
+    token = _require_token(value=value)
+
+    rtnval = token
+    colon_index = token.rfind(":")
     if colon_index > 0:
-        rtnval = value[:colon_index]
-    else:
-        rtnval = value
+        if DST_PORT_SELECTOR.match(token[colon_index + 1:]) is not None:
+            rtnval = token[:colon_index]
 
     return rtnval
 

@@ -114,6 +114,7 @@ def test_update_phase_on_address_change() -> None:
     return
 
 def test_delete_phase_for_undesired_resource() -> None:
+    # Pruning is opt-in (D35, MYT-177).
     server = FakeGraphQLServer()
     server.seed_resource(
         name="stale", address="stale.local", remote_network_id="RN1")
@@ -121,9 +122,73 @@ def test_delete_phase_for_undesired_resource() -> None:
 
     acl = {"twingate": {"remote_network_id": "RN1"},
            "hosts": {}, "groups": {}, "acls": []}
-    client.apply_acl(acl_doc=acl, aspects=no_pause_aspects())
+    client.apply_acl(acl_doc=acl, prune=True, aspects=no_pause_aspects())
     testbase.assert_equal(
         server.mutation_operations.count("ResourceDelete"), 1)
+    return
+
+def test_undesired_resource_and_group_are_kept_by_default() -> None:
+    # MYT-177: without prune=True nothing the document omits is deleted.
+    server = FakeGraphQLServer()
+    server.seed_resource(
+        name="stale", address="stale.local", remote_network_id="RN1")
+    server.seed_group(name="contractors")
+    client = _make_acl_client(server)
+
+    client.apply_acl(acl_doc=_sample_acl(), aspects=no_pause_aspects())
+    testbase.assert_equal(
+        server.mutation_operations.count("ResourceDelete"), 0)
+    testbase.assert_equal(
+        server.mutation_operations.count("GroupDelete"), 0)
+    return
+
+def test_builtin_group_is_never_deleted() -> None:
+    # MYT-177: SYSTEM / SYNCED groups belong to Twingate, even when pruning.
+    server = FakeGraphQLServer()
+    server.seed_group(name="Everyone", group_type="SYSTEM")
+    server.seed_group(name="idp-sales", group_type="SYNCED")
+    server.seed_group(name="contractors", group_type="MANUAL")
+    client = _make_acl_client(server)
+
+    client.apply_acl(acl_doc=_sample_acl(), aspects=no_pause_aspects())
+    testbase.assert_equal(
+        server.mutation_operations.count("GroupDelete"), 0)
+
+    server.mutation_operations.clear()
+    client.apply_acl(acl_doc=_sample_acl(), prune=True,
+                     aspects=no_pause_aspects())
+    # Only the administrator-created group goes.
+    testbase.assert_equal(
+        server.mutation_operations.count("GroupDelete"), 1)
+    remaining = sorted(group["name"] for group in server._groups.values())
+    testbase.assert_equal(
+        remaining, ["Everyone", "engineering", "idp-sales", "ops"])
+    return
+
+def test_unmanaged_assignment_is_kept_by_default() -> None:
+    # MYT-177: an assignment to a group the document does not declare is
+    # left alone; one between declared objects that no rule grants goes.
+    server = FakeGraphQLServer()
+    db_id = server.seed_resource(
+        name="db", address="db.acme.internal", remote_network_id="RN1")
+    everyone_id = server.seed_group(name="Everyone", group_type="SYSTEM")
+    eng_id = server.seed_group(name="engineering")
+    server.seed_assignment(group_id=everyone_id, resource_id=db_id)
+    server.seed_assignment(group_id=eng_id, resource_id=db_id)
+    client = _make_acl_client(server)
+
+    acl = {"twingate": {"remote_network_id": "RN1"},
+           "hosts": {"db": "db.acme.internal"},
+           "groups": {"engineering": []}, "acls": []}
+    client.apply_acl(acl_doc=acl, aspects=no_pause_aspects())
+    testbase.assert_equal(
+        server.mutation_operations.count("ResourceAccessRemove"), 1)
+    testbase.assert_true((everyone_id, db_id) in server._assignments)
+    testbase.assert_true((eng_id, db_id) not in server._assignments)
+
+    server.mutation_operations.clear()
+    client.apply_acl(acl_doc=acl, prune=True, aspects=no_pause_aspects())
+    testbase.assert_true((everyone_id, db_id) not in server._assignments)
     return
 
 
@@ -141,6 +206,44 @@ def test_second_apply_issues_zero_mutations() -> None:
     testbase.assert_greater(first_count, 0)
 
     server.mutation_operations.clear()
+    client.apply_acl(acl_doc=_sample_acl(), aspects=no_pause_aspects())
+    testbase.assert_equal(server.mutation_operations, [])
+    return
+
+
+class _PagingGraphQLServer(FakeGraphQLServer):
+    """
+        FakeGraphQLServer that answers ListResources / ListGroups one item
+        per page, honouring the ``after`` cursor, as a large network would.
+    """
+
+    def _dispatch(self, *, operation: str, variables: dict) -> dict:
+        full = super()._dispatch(operation=operation, variables=variables)
+        if operation not in ("ListResources", "ListGroups"):
+            return full
+
+        key = "resources" if operation == "ListResources" else "groups"
+        edges = full["data"][key]["edges"]
+        after = variables.get("after") if variables else None
+        index = 0 if after is None else int(after)
+        has_next = index + 1 < len(edges)
+        end_cursor = None
+        if has_next:
+            end_cursor = str(index + 1)
+        rtnval = {"data": {key: {
+            "edges": edges[index:index + 1],
+            "pageInfo": {"hasNextPage": has_next, "endCursor": end_cursor}}}}
+        return rtnval
+
+
+def test_second_apply_on_multi_page_network_issues_zero_mutations() -> None:
+    # MYT-101: the diff reads every page of existing state.
+    server = _PagingGraphQLServer()
+    client = _make_acl_client(server)
+
+    client.apply_acl(acl_doc=_sample_acl(), aspects=no_pause_aspects())
+    server.mutation_operations.clear()
+
     client.apply_acl(acl_doc=_sample_acl(), aspects=no_pause_aspects())
     testbase.assert_equal(server.mutation_operations, [])
     return
@@ -235,6 +338,30 @@ def test_acl_referencing_undeclared_group_raises() -> None:
     with testbase.raises(SemanticError):
         client.apply_acl(acl_doc=acl, aspects=no_pause_aspects())
     testbase.assert_equal(server.mutation_operations, [])
+    return
+
+def test_group_prefixed_src_is_accepted() -> None:
+    # MYT-100: the canonical Tailscale spelling 'group:<name>' contains a
+    # colon that is not a port selector.
+    doc = {"hosts": {"web": "10.0.0.5", "tagged": "10.0.0.6"},
+           "groups": {"group:eng": ["a@x.com"]},
+           "acls": [{"action": "accept", "src": ["group:eng"],
+                     "dst": ["web:443", "tagged:*", "web:80-90,8080"]}]}
+    desired = parse_acl_document(acl_doc=doc, default_remote_network_id="rn1")
+    testbase.assert_equal(
+        [(edge.group_name, edge.resource_name) for edge in desired.edges],
+        [("group:eng", "tagged"), ("group:eng", "web")])
+    return
+
+def test_dst_name_containing_a_colon_is_kept() -> None:
+    # MYT-100: only a port selector is stripped from a dst token.
+    doc = {"hosts": {"tag:web": "10.0.0.5"},
+           "groups": {"group:eng": []},
+           "acls": [{"action": "accept", "src": ["group:eng"],
+                     "dst": ["tag:web", "tag:web:22"]}]}
+    desired = parse_acl_document(acl_doc=doc, default_remote_network_id="rn1")
+    testbase.assert_equal(
+        [edge.resource_name for edge in desired.edges], ["tag:web"])
     return
 
 def test_malformed_hosts_block_raises() -> None:

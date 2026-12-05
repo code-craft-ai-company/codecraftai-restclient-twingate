@@ -6,7 +6,7 @@
 - [x] 2. Create `twingateclient.py` — `TwingateClient(RestClientBase)`
 - [x] 3. Constructor accepts `TwingateServiceAccountCredential`; derives endpoint URL from credential's network slug
 - [x] 4. Constructor rejects any other `BaseCredential` with `ConfigurationError`
-- [x] 5. Set Bearer header from credential's API token
+- [x] 5. Set the `X-API-KEY` header from credential's API token
 
 ## API Groups
 

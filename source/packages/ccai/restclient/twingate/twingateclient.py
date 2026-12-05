@@ -57,7 +57,12 @@ from ccai.restclient.twingate.mutations.build_resourceaccess_mutations import (
 )
 
 
-GRAPHQL_LEAF = "/api/graphql/v1"
+# The Twingate Admin API publishes one un-versioned GraphQL endpoint,
+# ``https://<network>.twingate.com/api/graphql/`` (trailing slash included).
+GRAPHQL_LEAF = "/api/graphql/"
+
+# The request header the Twingate Admin API reads the API token from.
+API_KEY_HEADER = "X-API-KEY"
 
 
 class TwingateClient(RestClientBase):
@@ -86,7 +91,8 @@ class TwingateClient(RestClientBase):
           ``overlay_address=None``.
 
         The GraphQL endpoint URL is derived from the credential's network
-        slug: ``https://<slug>.twingate.com/api/graphql/v1``.
+        slug: ``https://<slug>.twingate.com/api/graphql/``. The API token is
+        sent in the ``X-API-KEY`` header.
     """
 
     def __init__(self, *, credential: TwingateServiceAccountCredential,
@@ -97,8 +103,8 @@ class TwingateClient(RestClientBase):
 
             :param credential: A :class:`TwingateServiceAccountCredential`.
                 The ``network_slug`` field determines the default host
-                (``<slug>.twingate.com``); the ``api_token`` is sent as a
-                ``Bearer`` header.
+                (``<slug>.twingate.com``); the ``api_token`` is sent in
+                the ``X-API-KEY`` header.
             :param host: Optional explicit host override (useful for tests).
             :param aspects: Default :class:`AspectsTwingate` for calls.
 
@@ -195,8 +201,11 @@ class TwingateClient(RestClientBase):
     def authenticate(self) -> None:
         """
             Establish the :class:`Session` used for GraphQL calls. Sets the
-            ``Authorization: Bearer <token>`` and ``X-Network-Slug`` headers
-            from the :class:`TwingateServiceAccountCredential`.
+            ``X-API-KEY: <token>`` header from the
+            :class:`TwingateServiceAccountCredential`, which is how the
+            Twingate Admin API authenticates a request. No ``Authorization``
+            header is sent; the network is selected by the host name
+            (``<slug>.twingate.com``), not by a header.
 
             :returns: ``None``.
         """
@@ -205,8 +214,7 @@ class TwingateClient(RestClientBase):
         session = Session()
         session.verify = self._verify_certificate
         session.headers.update({
-            "Authorization": f"Bearer {credential.api_token}",
-            "X-Network-Slug": credential.network_slug,
+            API_KEY_HEADER: credential.api_token,
             "Content-Type": "application/json",
             "Accept": "application/json",
         })
@@ -467,7 +475,8 @@ class TwingateClient(RestClientBase):
 
             :raises: :class:`VPNControlPlaneQueryError`.
         """
-        devices = self._devices.list(aspects=aspects)
+        # Every page, not just the first (MYT-101).
+        devices = list(self._devices.iter(aspects=aspects))
 
         results: List[VPNDeviceRecord] = []
         for device in devices:
@@ -509,7 +518,7 @@ class TwingateClient(RestClientBase):
         self._devices.delete(device_id=device_id, aspects=aspects)
         return None
 
-    def apply_acl(self, *, acl_doc: dict,
+    def apply_acl(self, *, acl_doc: dict, prune: bool = False,
                   aspects: AspectsTwingate = DEFAULT_TWINGATE_ASPECTS) -> None:
         """
             Apply a Tailscale-shaped flat-ACL document to the Twingate
@@ -528,11 +537,24 @@ class TwingateClient(RestClientBase):
             mutations on the second call because the set-diff produces
             empty phases when the network already matches.
 
+            Pruning — by default nothing the document does not mention is
+            deleted: resources and groups absent from the document are left
+            alone, and only assignments between a resource and a group that
+            the document both declares are removed when no rule grants
+            them. With ``prune=True`` the document is authoritative for the
+            whole network: absent resources and groups are deleted and every
+            assignment no rule grants is removed. Groups Twingate manages
+            itself (``SYSTEM`` and ``SYNCED`` types, e.g. ``Everyone``) are
+            never deleted.
+
             :param acl_doc: A Tailscale-shaped flat-ACL JSON document
                 exposing ``hosts``, ``groups`` and ``acls``. An optional
                 top-level ``twingate`` block may carry
                 ``remote_network_id`` used as the parent network for every
                 derived resource.
+            :param prune: When ``True``, delete resources and groups the
+                document does not mention and remove every assignment no
+                rule grants. Defaults to ``False``.
             :param aspects: Behaviour control for the call.
 
             :returns: ``None``.
@@ -555,15 +577,18 @@ class TwingateClient(RestClientBase):
             acl_doc=acl_doc,
             default_remote_network_id=default_remote_network_id)
 
-        current_resources = self._resources.list(aspects=aspects)
-        current_groups = self._groups.list(aspects=aspects)
+        # The diff needs the whole network, not the first page: a missed
+        # page would plan duplicate creates for its objects (MYT-101).
+        current_resources = list(self._resources.iter(aspects=aspects))
+        current_groups = list(self._groups.iter(aspects=aspects))
         current_edges = self._resources.iter_assignments(aspects=aspects)
 
         plan = build_apply_plan(
             desired=desired,
             current_resources=current_resources,
             current_groups=current_groups,
-            current_edges=current_edges)
+            current_edges=current_edges,
+            prune=prune)
 
         resources_by_name = {}
         for resource in current_resources:
@@ -598,7 +623,7 @@ class TwingateClient(RestClientBase):
             :raises: :class:`VPNControlPlaneAuthKeyError` when no connector
                 or more than one connector with the supplied name exists.
         """
-        connectors = self._connectors.list(aspects=aspects)
+        connectors = list(self._connectors.iter(aspects=aspects))
 
         matched_ids: List[str] = []
         for connector in connectors:
@@ -627,4 +652,4 @@ class TwingateClient(RestClientBase):
         return rtnval
 
 
-__all__ = ["TwingateClient", "GRAPHQL_LEAF"]
+__all__ = ["TwingateClient", "GRAPHQL_LEAF", "API_KEY_HEADER"]

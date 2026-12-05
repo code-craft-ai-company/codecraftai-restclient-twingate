@@ -42,8 +42,8 @@ introspection payload and emits `SchemaObject` / `enum.Enum` source. A future
 maintainer with a live Twingate network can run:
 
 ```
-python -m ccai.restclient.twingate._codegen.import_schema \
-    --network <slug> --token <api-token>
+TWINGATE_API_TOKEN=<api-token> \
+    python -m ccai.restclient.twingate._codegen.import_schema --network <slug>
 ```
 
 to validate and extend the hand-authored modules against the authoritative
@@ -55,7 +55,8 @@ re-introduce build-time codegen without first revisiting the §9.2a rule.
 The `codecraftai-restclient-twingate` package is a typed, aspect-driven client for the
 Twingate Admin API. Despite the `restclient-` prefix, the upstream API is
 **GraphQL**, not REST — Twingate publishes a single GraphQL endpoint at
-`https://<network>.twingate.com/api/graphql/v1`. The package consumes
+`https://<network>.twingate.com/api/graphql/` (authenticated with the API token
+in the `X-API-KEY` header). The package consumes
 `codecraftai-restclient-base` for transport (HTTP POST, session management, auth header
 plumbing, aspects-driven retry/timeout) and layers GraphQL query/mutation construction
 on top.
