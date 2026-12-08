@@ -28,6 +28,11 @@ from ccai.restclient.twingate.queries.build_node import (
     build_remotenetwork,
     build_device,
 )
+from ccai.restclient.twingate.queries.build_remotenetwork_lookup import (
+    build_remotenetwork_by_name,
+    build_remotenetwork_connectors,
+    build_remotenetwork_resources,
+)
 
 
 __all__ = [
@@ -41,4 +46,7 @@ __all__ = [
     "build_connector",
     "build_remotenetwork",
     "build_device",
+    "build_remotenetwork_by_name",
+    "build_remotenetwork_connectors",
+    "build_remotenetwork_resources",
 ]

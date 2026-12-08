@@ -26,6 +26,7 @@ from ccai.restclient.twingate.apigroups.graphqlsupport import (
     is_not_found_text
 )
 from ccai.restclient.twingate.exceptions import (
+    TwingateAuthError,
     VPNControlPlaneAuthKeyError, VPNControlPlaneMutationError
 )
 from ccai.restclient.twingate.model.twingateconnector import TwingateConnector
@@ -72,6 +73,48 @@ def _redact_tokens(*, value: Any) -> Any:
         return rtnval
 
     rtnval = value
+    return rtnval
+
+
+#: The Admin API key level that may generate connector tokens: "Provisioning
+#: [is required for] Generating Connector tokens and creating Service Keys"
+#: (https://www.twingate.com/docs/api-overview, API token permissions).
+REQUIRED_TOKEN_PERMISSION = "Read, Write & Provision"
+
+
+def _is_permission_text(*, text: str) -> bool:
+    """
+        Whether an error text reads as a missing API key permission.
+
+        :param text: The error text.
+
+        :returns: True for permission / authorization wording.
+    """
+    lowered = (text or "").lower()
+    rtnval = any(marker in lowered for marker in (
+        "permission", "not authorized", "unauthorized", "forbidden",
+        "not allowed", "provision"))
+    return rtnval
+
+
+def _provision_permission_message(*, connector_id: str) -> str:
+    """
+        The error message for connector-token generation refused for lack of
+        permission.
+
+        :param connector_id: The connector.
+
+        :returns: The message (no secrets).
+    """
+    err_msg_lines = [
+        "Twingate refused connectorGenerateTokens: the API key lacks the "
+        "permission to generate connector tokens.",
+        f"CONNECTOR_ID: {connector_id}",
+        f"Generate the API key with the '{REQUIRED_TOKEN_PERMISSION}' "
+        "permission level (Read only and Read & Write keys cannot generate "
+        "connector tokens).",
+    ]
+    rtnval = os.linesep.join(err_msg_lines)
     return rtnval
 
 
@@ -232,7 +275,14 @@ class ConnectorsGroup(RestApiGroup):
             raise VPNControlPlaneAuthKeyError(err_msg)
 
         request_body = build_connectorgeneratetokens(connector_id=connector_id)
-        payload = self.client.graphql_call(body=request_body, aspects=aspects)
+        try:
+            payload = self.client.graphql_call(body=request_body, aspects=aspects)
+        except TwingateAuthError as auth_err:
+            if auth_err.status_code == 403:
+                raise VPNControlPlaneAuthKeyError(
+                    _provision_permission_message(connector_id=connector_id),
+                    response_body=auth_err.response_body) from auth_err
+            raise
 
         # Error messages and response bodies carry this copy, never the
         # tokens themselves (MYT-671).
@@ -240,6 +290,11 @@ class ConnectorsGroup(RestApiGroup):
 
         errors = payload.get("errors")
         if errors is not None and len(errors) > 0:
+            if any(_is_permission_text(text=str(entry.get("message", "")))
+                   for entry in errors if isinstance(entry, dict)):
+                raise VPNControlPlaneAuthKeyError(
+                    _provision_permission_message(connector_id=connector_id),
+                    response_body=str(redacted))
             err_msg_lines = [
                 "Twingate connectorGenerateTokens returned top-level errors.",
                 f"CONNECTOR_ID: {connector_id}",
@@ -260,6 +315,11 @@ class ConnectorsGroup(RestApiGroup):
                 err_msg, response_body=str(redacted))
 
         result = data.get("connectorGenerateTokens")
+        if (result is not None and result.get("ok") is not True
+                and _is_permission_text(text=str(result.get("error") or ""))):
+            raise VPNControlPlaneAuthKeyError(
+                _provision_permission_message(connector_id=connector_id),
+                response_body=str(redacted))
         if result is None or result.get("ok") is not True:
             err_msg_lines = [
                 "Twingate connectorGenerateTokens did not succeed.",

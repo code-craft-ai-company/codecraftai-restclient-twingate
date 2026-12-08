@@ -34,12 +34,14 @@ def make_credential() -> TwingateServiceAccountCredential:
 def no_pause_aspects() -> AspectsTwingate:
     """
         Build an :class:`AspectsTwingate` with the mutation pause disabled
-        so the three-phase apply runs without wall-clock sleeps.
+        so the three-phase apply runs without wall-clock sleeps, and the
+        429 retry deadline set to 0 so a scripted 429 is raised at once.
 
         :returns: An :class:`AspectsTwingate` with
             ``mutation_dependency_pause_seconds=0``.
     """
-    rtnval = AspectsTwingate(mutation_dependency_pause_seconds=0)
+    rtnval = AspectsTwingate(mutation_dependency_pause_seconds=0,
+                             rate_limit_deadline_seconds=0)
     return rtnval
 
 

@@ -359,8 +359,10 @@ class FakeGraphQLServer:
             :returns: The response payload.
         """
         self.mutation_operations.append("ResourceAccessAdd")
-        edge = (variables["principalId"], variables["resourceId"])
-        self._assignments.add(edge)
+        # resourceAccessAdd(access: [AccessInput!]!, resourceId: ID!)
+        for access in variables["access"]:
+            self._assignments.add((access["principalId"],
+                                   variables["resourceId"]))
         rtnval = {"data": {"resourceAccessAdd": {
             "ok": True, "error": None}}}
         return rtnval
@@ -375,8 +377,9 @@ class FakeGraphQLServer:
             :returns: The response payload.
         """
         self.mutation_operations.append("ResourceAccessRemove")
-        edge = (variables["principalId"], variables["resourceId"])
-        self._assignments.discard(edge)
+        # resourceAccessRemove(principalIds: [ID!]!, resourceId: ID!)
+        for principal_id in variables["principalIds"]:
+            self._assignments.discard((principal_id, variables["resourceId"]))
         rtnval = {"data": {"resourceAccessRemove": {
             "ok": True, "error": None}}}
         return rtnval

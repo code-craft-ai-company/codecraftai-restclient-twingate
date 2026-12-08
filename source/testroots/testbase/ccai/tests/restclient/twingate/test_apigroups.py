@@ -370,10 +370,10 @@ def test_remote_networks_get() -> None:
 def test_remote_networks_create() -> None:
     payload = {"data": {"remoteNetworkCreate": {
         "ok": True, "error": None,
-        "entity": {"id": "RN9", "name": "gcp", "location": "GOOGLE"}}}}
+        "entity": {"id": "RN9", "name": "gcp", "location": "GOOGLE_CLOUD"}}}}
     client = make_client(scripted_payloads=[payload])
     result = client.remote_networks.create(
-        name="gcp", location="GOOGLE", aspects=no_pause_aspects())
+        name="gcp", location="GOOGLE_CLOUD", aspects=no_pause_aspects())
     testbase.assert_equal(result.remote_network_id, "RN9")
     return
 
@@ -434,12 +434,12 @@ def test_devices_get() -> None:
     return
 
 def test_devices_delete() -> None:
-    payload = {"data": {"deviceDelete": {"ok": True, "error": None}}}
+    payload = {"data": {"deviceArchive": {"ok": True, "error": None}}}
     client = make_client(scripted_payloads=[payload])
     client.devices.delete(
         device_id="D1", aspects=no_pause_aspects())
     body = client._session.sent_bodies[0]
-    testbase.assert_equal(body["operationName"], "DeviceDelete")
+    testbase.assert_equal(body["operationName"], "DeviceArchive")
     return
 
 def test_devices_delete_not_found_idempotent() -> None:

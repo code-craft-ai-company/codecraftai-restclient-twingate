@@ -138,3 +138,40 @@ source/packages/ccai/restclient/twingate/
 - For any valid acl_doc input, the order of resources/groups/edges in the input does not affect the final Twingate state.
 - Builder determinism (covered in the schema-import feature but verified end-to-end here).
 - Adapter symmetry: `VPNDeviceRecord` ↔ `TwingateDevice` round-trip preserves the shared fields.
+
+## Connector Lifecycle (D80)
+
+Provisioning creates one Twingate Connector per joined host. The client provides these operations; the field names follow the Admin API reference at https://www.twingate.com/docs/api:
+
+| Operation | GraphQL | Notes |
+|---|---|---|
+| `remote_networks.get_by_name(name)` | `query GetRemoteNetworkByName($name: String!) { remoteNetwork(name: $name) { id name location } }` | None for null / not-found |
+| `remote_networks.create(name, location=None)` | `remoteNetworkCreate(location: $location, name: $name)` with `$location: RemoteNetworkLocation` | `location` left out when None (API default OTHER) |
+| `remote_networks.iter_connectors(id)` | `remoteNetwork(id:) { connectors(after:) { pageInfo { endCursor hasNextPage } edges { node {...} } } }` | Pages until `hasNextPage` is false; empty for a missing network |
+| `remote_networks.has_resources(id)` | `remoteNetwork(id:) { resources(first: 1) {...} }` | |
+| `remote_networks.delete(id)` | `remoteNetworkDelete(id: ID!) { ok error }` | Not found means deleted |
+| `connectors.create(remote_network_id, name)` | `connectorCreate(remoteNetworkId: ID!, name: String) { ok error entity {...} }` | |
+| `connectors.generate_tokens(connector_id)` | `connectorGenerateTokens(connectorId: ID!) { ok error connectorTokens { accessToken refreshToken } }` | Returns `{"access_token", "refresh_token"}` and redacts tokens from errors |
+| `connectors.delete(connector_id)` | `connectorDelete(id: ID!) { ok error }` | "does not exist" means deleted (same rule as Twingate's Kubernetes operator) |
+
+`generate_tokens` makes any earlier tokens of that connector invalid. Callers therefore call it once per connector, when they render the host's bootstrap.
+
+### Retries (D31)
+
+`graphql_call` sends each request once, with these exceptions:
+
+- **429 (rate limit).** The Admin API allows 60 reads and 20 writes per minute and answers 429 when a window is used up ("retry the request after the time period specified in the response", https://www.twingate.com/docs/api-overview). A 429 was refused before it ran, so the request is re-sent, mutations included. The wait is the `Retry-After` header (delta-seconds or HTTP date) when present, otherwise `rate_limit_initial_backoff_seconds`, doubled each time and capped at `rate_limit_max_backoff_seconds`. Retrying stops after `rate_limit_max_attempts` sends, or when the next wait would pass `rate_limit_deadline_seconds`; then `TwingateRateLimitError` is raised. Defaults: 8 attempts, 65 s, 2 s initial backoff, 30 s cap. Clock and sleep are injectable (`client._monotonic`, `client._sleep`) for tests.
+- **401.** Terminal by default: the API key is static, and re-establishing the session sends the same key. `TwingateAuthError` says to check that the key exists and has not been revoked or expired. `AspectsTwingate(reauthenticate=True)` re-sends once.
+- **Transport.** Retries for failures before the request was sent come from `AspectsTwingate.connection_exception_filter`, which restclient-base applies. A read timeout is never retried, because a mutation may already have been delivered.
+
+### Permissions
+
+`connectorGenerateTokens` needs a "Read, Write & Provision" API key. HTTP 403, or a permission-worded GraphQL error, raises `VPNControlPlaneAuthKeyError` naming that level.
+
+### Documented shapes fixed in D80
+
+- `resourceAccessAdd(access: [{principalId}], resourceId)` and `resourceAccessRemove(principalIds: [..], resourceId)`; the earlier invented `principalId` argument is gone.
+- `devices.delete` / `delete_device` send `deviceArchive(id:)`; `build_devicedelete` remains as an alias of `build_devicearchive`.
+- Not-found detection (`errors_indicate_not_found`) requires every error to be a not-found message.
+
+The released tests that pin the old shapes, and the re-send on 401, are unchanged (D25). The proposed updates are in the D80 fixes record.

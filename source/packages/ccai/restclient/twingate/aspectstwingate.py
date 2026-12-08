@@ -12,7 +12,7 @@ __copyright__ = "Copyright 2025, Code Craft AI LLC"
 __credits__ = []
 
 
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 import logging
 
@@ -25,10 +25,26 @@ from ccai.restclient.base.aspectsrest import (
     DEFAULT_MONITOR_DELAY, DEFAULT_RETRY_LOGGING_INTERVAL,
     DEFAULT_LOGGING_PATTERN, DEFAULT_MUST_CONNECT,
     DEFAULT_ALLOWED_ERROR_CODES, DEFAULT_ALLOWED_CONNECTION_EXCEPTIONS,
+    DEFAULT_CONNECTION_EXCEPTION_FILTER,
 )
 
 
 DEFAULT_MUTATION_DEPENDENCY_PAUSE_SECONDS = 0.5
+
+#: The Admin API allows 60 reads and 20 writes per minute per account and
+#: answers ``429`` when a one-minute window is exhausted; the caller should
+#: "retry the request after the time period specified in the response"
+#: (https://www.twingate.com/docs/api-overview, Rate limits).  A 429 means the
+#: request was refused before it ran, so re-sending it is safe even for a
+#: mutation.  By default a call keeps retrying for about one window.
+DEFAULT_RATE_LIMIT_MAX_ATTEMPTS = 8
+DEFAULT_RATE_LIMIT_DEADLINE_SECONDS = 65.0
+DEFAULT_RATE_LIMIT_INITIAL_BACKOFF_SECONDS = 2.0
+DEFAULT_RATE_LIMIT_MAX_BACKOFF_SECONDS = 30.0
+
+#: Twingate API keys are static: a 401 means the key is wrong, revoked or
+#: expired, and re-establishing the session sends the same key again.
+DEFAULT_TWINGATE_REAUTHENTICATE = False
 
 
 class AspectsTwingate(AspectsRest):
@@ -57,7 +73,13 @@ class AspectsTwingate(AspectsRest):
                  must_connect: bool = DEFAULT_MUST_CONNECT,
                  logger: Optional[logging.Logger] = None,
                  session: Optional[Session] = None,
-                 mutation_dependency_pause_seconds: float = DEFAULT_MUTATION_DEPENDENCY_PAUSE_SECONDS):
+                 mutation_dependency_pause_seconds: float = DEFAULT_MUTATION_DEPENDENCY_PAUSE_SECONDS,
+                 connection_exception_filter: Optional[Callable[[BaseException], bool]] = DEFAULT_CONNECTION_EXCEPTION_FILTER,
+                 reauthenticate: bool = DEFAULT_TWINGATE_REAUTHENTICATE,
+                 rate_limit_max_attempts: int = DEFAULT_RATE_LIMIT_MAX_ATTEMPTS,
+                 rate_limit_deadline_seconds: float = DEFAULT_RATE_LIMIT_DEADLINE_SECONDS,
+                 rate_limit_initial_backoff_seconds: float = DEFAULT_RATE_LIMIT_INITIAL_BACKOFF_SECONDS,
+                 rate_limit_max_backoff_seconds: float = DEFAULT_RATE_LIMIT_MAX_BACKOFF_SECONDS):
         """
             Initialize a Twingate-specific aspects bundle.
 
@@ -77,6 +99,26 @@ class AspectsTwingate(AspectsRest):
             :param mutation_dependency_pause_seconds: Pause between
                 dependent mutation phases inside ``apply_acl`` to
                 accommodate eventual consistency.
+            :param connection_exception_filter: Passed to
+                :class:`AspectsRest` (D31): which send failures count as
+                connection failures a call pattern may retry. The default
+                accepts only failures before the request was delivered, so a
+                GraphQL mutation is never re-sent by default.
+            :param reauthenticate: Passed to :class:`AspectsRest` (D31) and
+                honoured by :meth:`TwingateClient.graphql_call`: whether a 401
+                answer re-establishes the session and re-sends the call once.
+                Off by default: a Twingate API key is static, so a 401 is
+                terminal and reported with what to check.
+            :param rate_limit_max_attempts: Most sends of one call while the
+                API answers 429 (1 = never retry a 429).
+            :param rate_limit_deadline_seconds: Longest time one call keeps
+                retrying 429 answers, sleeps included.
+            :param rate_limit_initial_backoff_seconds: Wait before the first
+                re-send when the 429 names no wait (``Retry-After``);
+                doubled on each further 429.
+            :param rate_limit_max_backoff_seconds: Longest single computed
+                wait.  A ``Retry-After`` the API sends is honoured as given,
+                within the deadline.
 
             :returns: ``None``.
         """
@@ -97,10 +139,16 @@ class AspectsTwingate(AspectsRest):
             must_connect=must_connect,
             logger=logger,
             session=session,
+            connection_exception_filter=connection_exception_filter,
+            reauthenticate=reauthenticate,
         )
 
         object.__setattr__(self, "__frozen__", False)
         self.mutation_dependency_pause_seconds = mutation_dependency_pause_seconds
+        self.rate_limit_max_attempts = max(1, int(rate_limit_max_attempts))
+        self.rate_limit_deadline_seconds = max(0.0, float(rate_limit_deadline_seconds))
+        self.rate_limit_initial_backoff_seconds = max(0.0, float(rate_limit_initial_backoff_seconds))
+        self.rate_limit_max_backoff_seconds = max(0.0, float(rate_limit_max_backoff_seconds))
         object.__setattr__(self, "__frozen__", True)
         return
 
@@ -112,4 +160,9 @@ __all__ = [
     "AspectsTwingate",
     "DEFAULT_TWINGATE_ASPECTS",
     "DEFAULT_MUTATION_DEPENDENCY_PAUSE_SECONDS",
+    "DEFAULT_RATE_LIMIT_DEADLINE_SECONDS",
+    "DEFAULT_RATE_LIMIT_INITIAL_BACKOFF_SECONDS",
+    "DEFAULT_RATE_LIMIT_MAX_ATTEMPTS",
+    "DEFAULT_RATE_LIMIT_MAX_BACKOFF_SECONDS",
+    "DEFAULT_TWINGATE_REAUTHENTICATE",
 ]

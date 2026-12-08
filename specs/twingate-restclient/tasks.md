@@ -54,3 +54,13 @@
     repository; the M3b milestone calls for it as a distinct step performed
     against that repo (IMPLEMENTATION-PLAN §1.18b / M3b). This task left
     untouched here so it is not silently marked complete.
+
+## D80 Connector Lifecycle
+
+- [x] 33. Audit the builders against https://www.twingate.com/docs/api. Fixed `remoteNetworkCreate` / `remoteNetworkUpdate` to declare `$location: RemoteNetworkLocation` (it was `String`, which GraphQL validation rejects).
+- [x] 34. `remote_networks.get_by_name`, `iter_connectors` (paged), `has_resources`; idempotent `remote_networks.delete`
+- [x] 35. `TwingateClient.network_slug`; `AspectsTwingate(reauthenticate=..., connection_exception_filter=...)` passed to restclient-base (D31)
+- [x] 36. Tests: `test_connector_join_ops.py`, covering request shapes, paging, not-found idempotency, no re-send of mutations, and tokens kept out of logs and errors
+- [x] 37. `resourceAccessAdd` / `resourceAccessRemove` use the documented `access` / `principalIds` arguments; `devices.delete` sends `deviceArchive`
+- [x] 38. Retry HTTP 429 within the `AspectsTwingate` budget, honouring `Retry-After`; 401 terminal by default with a clear message; Provision-permission errors named; not-found only when every error says so
+- [ ] 39. Released tests pinning the old shapes and the 401 re-send: the proposed patch is in the D80 record (D25, awaiting the release decision)
