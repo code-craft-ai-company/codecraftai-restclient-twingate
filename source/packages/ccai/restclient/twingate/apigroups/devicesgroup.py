@@ -31,7 +31,7 @@ from ccai.restclient.twingate.model.twingatedevice import TwingateDevice
 from ccai.restclient.twingate.queries.build_devices import build_devices
 from ccai.restclient.twingate.queries.build_node import build_device
 from ccai.restclient.twingate.mutations.build_device_mutations import (
-    build_devicedelete
+    build_devicearchive
 )
 
 
@@ -140,8 +140,9 @@ class DevicesGroup(RestApiGroup):
     def delete(self, *, device_id: str,
                aspects: AspectsTwingate = DEFAULT_TWINGATE_ASPECTS) -> None:
         """
-            Delete a device by identifier. Treats a not-found result as
-            success so the call is idempotent.
+            Remove a device by identifier with ``deviceArchive`` (the Admin
+            API has no ``deviceDelete``; https://www.twingate.com/docs/api).
+            Treats a not-found result as success so the call is idempotent.
 
             :param device_id: Provider-assigned device identifier.
             :param aspects: Behaviour control for the call.
@@ -157,7 +158,7 @@ class DevicesGroup(RestApiGroup):
             err_msg = os.linesep.join(err_msg_lines)
             raise VPNControlPlaneMutationError(err_msg)
 
-        request_body = build_devicedelete(device_id=device_id)
+        request_body = build_devicearchive(device_id=device_id)
         payload = self.client.graphql_call(body=request_body, aspects=aspects)
 
         errors = payload.get("errors")
@@ -165,7 +166,7 @@ class DevicesGroup(RestApiGroup):
             if errors_indicate_not_found(errors=errors):
                 return None
             err_msg_lines = [
-                "Twingate deviceDelete returned top-level GraphQL errors.",
+                "Twingate deviceArchive returned top-level GraphQL errors.",
                 f"DEVICE_ID: {device_id}",
                 f"ERRORS: {errors}",
             ]
@@ -176,17 +177,17 @@ class DevicesGroup(RestApiGroup):
         data = payload.get("data")
         if data is None:
             err_msg_lines = [
-                "Twingate deviceDelete returned no 'data' payload.",
+                "Twingate deviceArchive returned no 'data' payload.",
                 f"PAYLOAD: {payload}",
             ]
             err_msg = os.linesep.join(err_msg_lines)
             raise VPNControlPlaneMutationError(
                 err_msg, response_body=str(payload))
 
-        result = data.get("deviceDelete")
+        result = data.get("deviceArchive")
         if result is None:
             err_msg_lines = [
-                "Twingate deviceDelete returned no result object.",
+                "Twingate deviceArchive returned no result object.",
                 f"PAYLOAD: {payload}",
             ]
             err_msg = os.linesep.join(err_msg_lines)
@@ -201,7 +202,7 @@ class DevicesGroup(RestApiGroup):
             return None
 
         err_msg_lines = [
-            "Twingate deviceDelete reported ok=False.",
+            "Twingate deviceArchive reported ok=False.",
             f"DEVICE_ID: {device_id}",
             f"ERROR: {error_text}",
         ]

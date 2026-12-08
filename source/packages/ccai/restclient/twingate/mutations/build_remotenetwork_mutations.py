@@ -24,15 +24,21 @@ from ccai.restclient.twingate.graphqlrequestbody import GraphQLRequestBody
 from ccai.restclient.twingate.queries.buildersupport import build_variables
 
 
+# ``location`` is the ``RemoteNetworkLocation`` enum (AWS, AZURE, GOOGLE_CLOUD,
+# ON_PREMISE, OTHER), not a String: the Admin API rejects a ``String`` variable
+# in that position during validation, so every create failed when it was
+# declared as ``String`` (https://www.twingate.com/docs/api, mutations
+# remoteNetworkCreate / remoteNetworkUpdate, type RemoteNetworkLocation).
 REMOTE_NETWORK_CREATE_MUTATION = (
-    "mutation RemoteNetworkCreate($location: String, $name: String!) {"
+    "mutation RemoteNetworkCreate($location: RemoteNetworkLocation,"
+    " $name: String!) {"
     " remoteNetworkCreate(location: $location, name: $name) {"
     " ok error entity { id name location }"
     " } }"
 )
 
 REMOTE_NETWORK_UPDATE_MUTATION = (
-    "mutation RemoteNetworkUpdate($id: ID!, $location: String,"
+    "mutation RemoteNetworkUpdate($id: ID!, $location: RemoteNetworkLocation,"
     " $name: String) {"
     " remoteNetworkUpdate(id: $id, location: $location, name: $name) {"
     " ok error entity { id name location }"
@@ -53,7 +59,9 @@ def build_remotenetworkcreate(*, name: str,
         ``remoteNetworkCreate`` mutation.
 
         :param name: Remote-network display name.
-        :param location: Optional location token (for example ``AWS``).
+        :param location: Optional ``RemoteNetworkLocation`` enum value
+            (``AWS``, ``AZURE``, ``GOOGLE_CLOUD``, ``ON_PREMISE`` or
+            ``OTHER``); ``None`` lets the API apply its default (``OTHER``).
 
         :returns: A :class:`GraphQLRequestBody`.
     """
@@ -73,7 +81,8 @@ def build_remotenetworkupdate(*, remote_network_id: str,
 
         :param remote_network_id: Provider-assigned remote-network id.
         :param name: New display name, or ``None`` to leave unchanged.
-        :param location: New location token, or ``None`` to leave unchanged.
+        :param location: New ``RemoteNetworkLocation`` enum value, or
+            ``None`` to leave unchanged.
 
         :returns: A :class:`GraphQLRequestBody`.
     """

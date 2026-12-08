@@ -161,7 +161,7 @@ def test_empty_device_list() -> None:
 
 
 def test_delete() -> None:
-    payload = {"data": {"deviceDelete": {"ok": True, "error": None}}}
+    payload = {"data": {"deviceArchive": {"ok": True, "error": None}}}
     client = make_client(scripted_payloads=[payload])
     client.delete_device(
         device_id="D1", aspects=no_pause_aspects())

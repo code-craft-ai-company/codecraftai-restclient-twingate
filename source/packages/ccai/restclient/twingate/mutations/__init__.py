@@ -39,6 +39,7 @@ from ccai.restclient.twingate.mutations.build_resourceaccess_mutations import (
     build_resourceaccessremove,
 )
 from ccai.restclient.twingate.mutations.build_device_mutations import (
+    build_devicearchive,
     build_devicedelete,
 )
 
@@ -58,5 +59,6 @@ __all__ = [
     "build_remotenetworkdelete",
     "build_resourceaccessadd",
     "build_resourceaccessremove",
+    "build_devicearchive",
     "build_devicedelete",
 ]

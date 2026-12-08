@@ -123,20 +123,24 @@ def require_mutation_result(*, payload: Dict[str, Any],
 
 def errors_indicate_not_found(*, errors: List[Dict[str, Any]]) -> bool:
     """
-        Inspect a GraphQL top-level ``errors`` list and report whether at
-        least one entry indicates a not-found condition.
+        Inspect a GraphQL top-level ``errors`` list and report whether it
+        says "not found" and nothing else.
+
+        Every entry must be a not-found message: a list that mixes a
+        not-found entry with, say, a permission or validation error is a
+        failure, not an absent node (treating it as absent could make a
+        caller create a duplicate).
 
         :param errors: The list of error dictionaries.
 
-        :returns: ``True`` when a not-found marker is present.
+        :returns: ``True`` when the list is non-empty and every entry is a
+            not-found marker.
     """
-    indicates_not_found = False
-    for entry in errors:
-        message = entry.get("message", "")
-        if is_not_found_text(text=message):
-            indicates_not_found = True
-            break
-    rtnval = indicates_not_found
+    rtnval = False
+    if errors is not None and len(errors) > 0:
+        rtnval = all(isinstance(entry, dict)
+                     and is_not_found_text(text=entry.get("message", ""))
+                     for entry in errors)
     return rtnval
 
 

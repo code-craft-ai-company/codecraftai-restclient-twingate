@@ -73,3 +73,26 @@ I want to pass a tag (name) and have it work on Twingate.
 2. WHEN the connector name resolves uniquely against `connectors.list()` THE SYSTEM SHALL call `connectorGenerateTokens(connectorId=<resolved-id>)`.
 3. IF the connector name does not resolve THEN THE SYSTEM SHALL raise an error naming the missing connector and SHALL NOT call the mutation.
 4. IF multiple `tags` are provided THEN THE SYSTEM SHALL raise `SemanticError` since Twingate connector tokens are scoped to a single connector.
+
+### Requirement 6: Connector Lifecycle for Provisioned Joins (D80)
+
+**User Story:** As the provisioning engine, I want to create a Twingate Connector for each host I build, get its tokens, and remove it again at destroy, without any pre-made Twingate account objects.
+
+Source: https://www.twingate.com/docs/api (Admin API reference: `remoteNetwork`, `remoteNetworkCreate`, `RemoteNetworkLocation`, `connectorCreate`, `connectorGenerateTokens`, `connectorDelete`, `remoteNetworkDelete`, `RemoteNetwork.connectors` / `resources`, `PageInfo`).
+
+#### Acceptance Criteria
+
+1. THE SYSTEM SHALL look up a Remote Network by name with `remoteNetwork(name: $name)` and SHALL return None when the answer is null or a not-found error.
+2. THE SYSTEM SHALL declare the `location` variable of `remoteNetworkCreate` / `remoteNetworkUpdate` as `RemoteNetworkLocation` (AWS, AZURE, GOOGLE_CLOUD, ON_PREMISE, OTHER) and SHALL omit it when not given.
+3. THE SYSTEM SHALL page through `RemoteNetwork.connectors` with `after` / `pageInfo { endCursor hasNextPage }`, and SHALL report whether a Remote Network has any resource (`resources(first: 1)`).
+4. THE SYSTEM SHALL create a connector with `connectorCreate(remoteNetworkId: ID!, name: String)` and generate its tokens with `connectorGenerateTokens(connectorId: ID!)`. An incomplete token pair SHALL raise an error that contains no token.
+5. WHEN `connectorDelete` or `remoteNetworkDelete` reports that the object does not exist (`ok: false` with "does not exist" / "not found", or a not-found GraphQL error) THE SYSTEM SHALL treat the object as deleted. Any other failure SHALL raise.
+6. THE SYSTEM SHALL expose the credential's network slug as `TwingateClient.network_slug`.
+7. THE SYSTEM SHALL take retry and timeout behaviour from `AspectsTwingate` (D31). The default aspects SHALL NOT re-send a mutation after a read timeout.
+8. Connector tokens SHALL NOT appear in log records, exception messages or `response_body` attributes.
+9. WHEN the API answers HTTP 429 (60 reads / 20 writes per minute, https://www.twingate.com/docs/api-overview) THE SYSTEM SHALL re-send the request, mutations included (a 429 is refused before it runs). It SHALL wait for the `Retry-After` time when given, otherwise an exponential backoff, within `rate_limit_max_attempts` and `rate_limit_deadline_seconds` (the default aspects retry within a bounded deadline), and then raise `TwingateRateLimitError` stating the attempts and the limits.
+10. WHEN the API answers HTTP 401 THE SYSTEM SHALL raise `TwingateAuthError` without re-sending by default (API keys are static), with a message saying what to check and never containing the key. `reauthenticate=True` SHALL allow one re-send.
+11. WHEN `connectorGenerateTokens` is refused for lack of permission (HTTP 403 or a permission error) THE SYSTEM SHALL raise `VPNControlPlaneAuthKeyError` naming the required "Read, Write & Provision" key level.
+12. A not-found answer SHALL be read as "absent" only when every GraphQL error says not found. A mix with any other error SHALL raise.
+13. `apply_acl` SHALL use `resourceAccessAdd(access: [AccessInput!]!, resourceId: ID!)` and `resourceAccessRemove(principalIds: [ID!]!, resourceId: ID!)`. `delete_device` SHALL use `deviceArchive(id: ID!)`.
+

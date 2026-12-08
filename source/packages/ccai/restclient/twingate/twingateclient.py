@@ -13,10 +13,12 @@ __copyright__ = "Copyright 2025, Code Craft AI LLC"
 __credits__ = []
 
 
+import email.utils
 import logging
 import os
+import time
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from requests import Response, Session
 
@@ -48,6 +50,8 @@ from ccai.restclient.twingate.acltranslator.executor import (
 )
 from ccai.restclient.twingate.exceptions import (
     classify_http_status,
+    TwingateAuthError,
+    TwingateRateLimitError,
     VPNControlPlaneAuthKeyError,
     VPNControlPlaneQueryError,
 )
@@ -63,6 +67,43 @@ GRAPHQL_LEAF = "/api/graphql/"
 
 # The request header the Twingate Admin API reads the API token from.
 API_KEY_HEADER = "X-API-KEY"
+
+_logger = logging.getLogger(__name__)
+
+
+def retry_after_seconds(*, resp: Any, now: Optional[float] = None) -> Optional[float]:
+    """
+        The wait a 429 answer asks for, from its ``Retry-After`` header
+        (delta-seconds or an HTTP date, RFC 9110 section 10.2.3).
+
+        :param resp: The response.
+        :param now: The current epoch time (for HTTP dates); defaults to now.
+
+        :returns: Seconds to wait (never negative), or None when the answer
+                  names no wait.
+    """
+    headers = getattr(resp, "headers", None) or {}
+    value = None
+    for key, header_value in dict(headers).items():
+        if str(key).lower() == "retry-after":
+            value = str(header_value).strip()
+            break
+    if value is None or len(value) == 0:
+        return None
+    try:
+        rtnval: Optional[float] = max(0.0, float(value))
+        return rtnval
+    except ValueError:
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when is None:
+        return None
+    current = time.time() if now is None else now
+    rtnval = max(0.0, when.timestamp() - current)
+    return rtnval
 
 
 class TwingateClient(RestClientBase):
@@ -146,7 +187,25 @@ class TwingateClient(RestClientBase):
         self._remote_networks = RemoteNetworksGroup(self)
         self._devices = DevicesGroup(self)
         self._logger = logging.getLogger(__name__)
+        # Clock and sleep used by the 429 retry; tests replace them.
+        self._sleep: Callable[[float], None] = time.sleep
+        self._monotonic: Callable[[], float] = time.monotonic
         return
+
+    @property
+    def network_slug(self) -> str:
+        """
+            Return the Twingate network (tenant) name this client talks to:
+            the ``<network>`` of ``https://<network>.twingate.com``. A
+            Twingate connector is configured with the same name in its
+            ``TWINGATE_NETWORK`` setting
+            (https://www.twingate.com/docs/deploy-connector-with-docker-compose).
+
+            :returns: The credential's network slug.
+        """
+        credential: TwingateServiceAccountCredential = self._credential
+        rtnval = credential.network_slug
+        return rtnval
 
     @property
     def resources(self) -> ResourcesGroup:
@@ -242,10 +301,18 @@ class TwingateClient(RestClientBase):
             :raises: :class:`VPNControlPlaneQueryError` when the response
                 body is not valid JSON.
 
-            A single transparent re-authentication is attempted when the
-            API rejects the call with HTTP 401 (an expired token). The
-            session is re-established and the call retried exactly once; a
-            second 401 surfaces as a :class:`TwingateAuthError`.
+            Retries (D31): an HTTP 429 (rate limit; refused before the
+            request ran, so safe to re-send even for a mutation) is re-sent
+            after the ``Retry-After`` wait, or an exponential backoff, within
+            ``aspects.rate_limit_max_attempts`` and
+            ``aspects.rate_limit_deadline_seconds``; then it surfaces as
+            :class:`TwingateRateLimitError`.  A 401 is terminal by default and
+            raises :class:`TwingateAuthError` naming what to check; with
+            ``aspects.reauthenticate=True`` the session is re-established and
+            the call re-sent once.  No other failure re-sends the request
+            here: transport retries follow the caller's Aspects in
+            ``RestClientBase`` (connect-phase failures only by default), so a
+            delivered mutation is never sent twice.
         """
         payload_dict = body.as_payload()
 
@@ -259,36 +326,38 @@ class TwingateClient(RestClientBase):
             operation_name = "<unspecified>"
         context_msg = f"twingate-graphql:{operation_name}"
 
-        # Accept every status so transport does not raise an untyped HTTP
-        # error. The non-2xx reclassification into a typed TwingateApiError
-        # happens explicitly below, preserving the status code and body.
-        all_statuses = list(range(200, 600))
+        # Every status is accepted by the transport (see
+        # _send_with_rate_limit_retry) so it does not raise an untyped HTTP
+        # error; non-2xx answers become typed TwingateApiErrors below.
 
-        resp: Response = self.perform_call(
-            leaf=GRAPHQL_LEAF,
-            method="POST",
-            params=None,
-            body=encoded_body,
-            exp_status=all_statuses,
-            headers=None,
-            context_msg=context_msg,
-            aspects=aspects,
-        )
+        resp = self._send_with_rate_limit_retry(
+            body=encoded_body, context_msg=context_msg,
+            operation_name=operation_name, aspects=aspects)
 
-        # Mint-once-retry: an expired token yields a 401. Re-establish the
-        # session and retry exactly once before surfacing the auth error.
-        if resp.status_code == 401:
+        # A 401 is terminal by default: Twingate API keys are static, so
+        # re-establishing the session sends the same key again.  A caller may
+        # still opt in to one re-send (``AspectsTwingate(reauthenticate=True)``);
+        # a 401 is refused before the request runs, so that cannot apply a
+        # mutation twice.
+        may_reauthenticate = bool(getattr(aspects, "reauthenticate", False))
+        if resp.status_code == 401 and may_reauthenticate:
             self.authenticate()
-            resp = self.perform_call(
-                leaf=GRAPHQL_LEAF,
-                method="POST",
-                params=None,
-                body=encoded_body,
-                exp_status=all_statuses,
-                headers=None,
-                context_msg=context_msg,
-                aspects=aspects,
-            )
+            resp = self._send_with_rate_limit_retry(
+                body=encoded_body, context_msg=context_msg,
+                operation_name=operation_name, aspects=aspects)
+
+        if resp.status_code == 401:
+            err_msg_lines = [
+                "Twingate rejected the API key (HTTP 401).",
+                f"OPERATION: {operation_name}",
+                f"NETWORK: {self.network_slug}",
+                "Check that the credential holds an API key generated in "
+                "this network's Admin console and that the key has not been "
+                "revoked or expired; re-sending the same key does not help.",
+            ]
+            err_msg = os.linesep.join(err_msg_lines)
+            raise TwingateAuthError(err_msg, status_code=401,
+                                    response_body=resp.text)
 
         status_code = resp.status_code
         if not (200 <= status_code < 300):
@@ -323,6 +392,68 @@ class TwingateClient(RestClientBase):
 
         rtnval = decoded
         return rtnval
+
+    def _send_with_rate_limit_retry(self, *, body: Any, context_msg: str,
+                                    operation_name: str,
+                                    aspects: AspectsTwingate) -> Response:
+        """
+            Send one GraphQL POST, re-sending only while the API answers 429
+            (D31; see :meth:`graphql_call`).
+
+            :returns: The first non-429 response, or the last 429 when the
+                      attempts or the deadline run out (it then raises).
+
+            :raises: :class:`TwingateRateLimitError` when the 429s outlast
+                     the attempts or the deadline.
+        """
+        all_statuses = list(range(200, 600))
+        max_attempts = int(getattr(aspects, "rate_limit_max_attempts", 1))
+        deadline_seconds = float(getattr(aspects, "rate_limit_deadline_seconds", 0.0))
+        backoff = float(getattr(aspects, "rate_limit_initial_backoff_seconds", 0.0))
+        max_backoff = float(getattr(aspects, "rate_limit_max_backoff_seconds", 0.0))
+        started = self._monotonic()
+
+        attempt = 0
+        waited = 0.0
+        while True:
+            attempt += 1
+            resp: Response = self.perform_call(
+                leaf=GRAPHQL_LEAF,
+                method="POST",
+                params=None,
+                body=body,
+                exp_status=all_statuses,
+                headers=None,
+                context_msg=context_msg,
+                aspects=aspects,
+            )
+            if resp.status_code != 429:
+                return resp
+
+            asked = retry_after_seconds(resp=resp)
+            delay = asked if asked is not None else min(backoff, max_backoff)
+            remaining = deadline_seconds - (self._monotonic() - started)
+            if attempt >= max_attempts or delay > remaining:
+                break
+            _logger.warning("Twingate rate limit (HTTP 429) on %s; re-sending "
+                            "in %.1fs (attempt %d of %d).", operation_name,
+                            delay, attempt + 1, max_attempts)
+            self._sleep(delay)
+            waited += delay
+            backoff = backoff * 2 if backoff > 0 else max_backoff
+
+        err_msg_lines = [
+            "Twingate kept answering HTTP 429 (rate limit); giving up.",
+            f"OPERATION: {operation_name}",
+            f"ATTEMPTS: {attempt}",
+            f"WAITED: {waited:.1f}s",
+            "The Admin API allows 60 reads and 20 writes per minute per "
+            "account; raise AspectsTwingate.rate_limit_deadline_seconds / "
+            "rate_limit_max_attempts or spread the work out.",
+        ]
+        err_msg = os.linesep.join(err_msg_lines)
+        raise TwingateRateLimitError(err_msg, status_code=429,
+                                     response_body=resp.text)
 
     def resource_access_add(self, *, group_id: str, resource_id: str,
                             aspects: AspectsTwingate = DEFAULT_TWINGATE_ASPECTS) -> None:
@@ -504,8 +635,10 @@ class TwingateClient(RestClientBase):
     def delete_device(self, *, device_id: str,
                       aspects: AspectsTwingate = DEFAULT_TWINGATE_ASPECTS) -> None:
         """
-            De-register a Twingate device by identifier. The call is a
-            no-op when the device is already absent (idempotent contract).
+            De-register a Twingate device by identifier: the Admin API
+            removes a device with ``deviceArchive`` (it has no
+            ``deviceDelete``). The call is a no-op when the device is already
+            absent (idempotent contract).
 
             :param device_id: Provider-assigned device identifier.
             :param aspects: Behaviour control for the call.

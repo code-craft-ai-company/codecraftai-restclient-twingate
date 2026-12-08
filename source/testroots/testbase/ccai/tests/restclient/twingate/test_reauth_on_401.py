@@ -19,6 +19,7 @@ from typing import Any, List
 
 from ccai import testbase
 
+from ccai.restclient.twingate.aspectstwingate import AspectsTwingate
 from ccai.restclient.twingate.exceptions import TwingateAuthError
 
 from .twingatetestsupport import (
@@ -101,6 +102,16 @@ def _make_client(*, scripted: List[Any]) -> TwingateClient:
 # ----------------------------------------------------------------------
 
 
+def _reauth_aspects() -> AspectsTwingate:
+    """
+        Aspects opting in to the single re-send after a 401 (off by default:
+        a Twingate API key is static, D80).
+    """
+    rtnval = AspectsTwingate(mutation_dependency_pause_seconds=0,
+                             reauthenticate=True)
+    return rtnval
+
+
 def test_401_then_200_retries_once() -> None:
     """
         A 401 followed by a 200 must yield the 200 payload after
@@ -114,7 +125,7 @@ def test_401_then_200_retries_once() -> None:
     ]
     client = _make_client(scripted=scripted)
 
-    devices = client.list_devices(aspects=no_pause_aspects())
+    devices = client.list_devices(aspects=_reauth_aspects())
 
     testbase.assert_equal(devices, [])
     testbase.assert_equal(client._session.send_count, 2)
@@ -133,7 +144,24 @@ def test_persistent_401_raises_auth_error() -> None:
     client = _make_client(scripted=scripted)
 
     with testbase.raises(TwingateAuthError):
-        client.list_devices(aspects=no_pause_aspects())
+        client.list_devices(aspects=_reauth_aspects())
 
     testbase.assert_equal(client._session.send_count, 2)
+    return
+
+
+def test_401_is_terminal_by_default() -> None:
+    """
+        With default aspects a 401 is not re-sent (the API key is static)
+        and the error says what to check without echoing the key.
+    """
+    scripted = [
+        (401, {"errors": [{"message": "token expired"}]}),
+    ]
+    client = _make_client(scripted=scripted)
+    with testbase.raises(TwingateAuthError) as caught:
+        client.list_devices(aspects=no_pause_aspects())
+    testbase.assert_equal(client._session.send_count, 1)
+    assert "HTTP 401" in str(caught.exception)
+    assert "tg-svc-test-token" not in str(caught.exception)
     return

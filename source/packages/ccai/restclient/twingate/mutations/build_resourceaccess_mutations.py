@@ -21,16 +21,21 @@ from ccai.restclient.twingate.graphqlrequestbody import GraphQLRequestBody
 from ccai.restclient.twingate.queries.buildersupport import build_variables
 
 
+# https://www.twingate.com/docs/api (Mutations): resourceAccessAdd(access:
+# [AccessInput!]!, resourceId: ID!) and resourceAccessRemove(principalIds:
+# [ID!]!, resourceId: ID!); AccessInput carries principalId: ID! (a Group or
+# Service Account) plus optional policy fields this client leaves unset.
+# There is no principalId argument on either mutation.
 RESOURCE_ACCESS_ADD_MUTATION = (
-    "mutation ResourceAccessAdd($principalId: ID!, $resourceId: ID!) {"
-    " resourceAccessAdd(principalId: $principalId,"
+    "mutation ResourceAccessAdd($access: [AccessInput!]!, $resourceId: ID!) {"
+    " resourceAccessAdd(access: $access,"
     " resourceId: $resourceId) { ok error }"
     " }"
 )
 
 RESOURCE_ACCESS_REMOVE_MUTATION = (
-    "mutation ResourceAccessRemove($principalId: ID!, $resourceId: ID!) {"
-    " resourceAccessRemove(principalId: $principalId,"
+    "mutation ResourceAccessRemove($principalIds: [ID!]!, $resourceId: ID!) {"
+    " resourceAccessRemove(principalIds: $principalIds,"
     " resourceId: $resourceId) { ok error }"
     " }"
 )
@@ -43,13 +48,13 @@ def build_resourceaccessadd(*, group_id: str,
         ``resourceAccessAdd`` mutation binding a group to a resource.
 
         :param group_id: Provider-assigned group identifier (the
-            GraphQL ``principalId``).
+            ``principalId`` of the single ``AccessInput``).
         :param resource_id: Provider-assigned resource identifier.
 
         :returns: A :class:`GraphQLRequestBody`.
     """
     variables = build_variables(candidate={
-        "principalId": group_id,
+        "access": [{"principalId": group_id}],
         "resourceId": resource_id,
     })
     rtnval = GraphQLRequestBody(
@@ -64,14 +69,14 @@ def build_resourceaccessremove(*, group_id: str,
         Build the GraphQL request body for the Twingate
         ``resourceAccessRemove`` mutation removing a group from a resource.
 
-        :param group_id: Provider-assigned group identifier (the
-            GraphQL ``principalId``).
+        :param group_id: Provider-assigned group identifier (the one
+            entry of ``principalIds``).
         :param resource_id: Provider-assigned resource identifier.
 
         :returns: A :class:`GraphQLRequestBody`.
     """
     variables = build_variables(candidate={
-        "principalId": group_id,
+        "principalIds": [group_id],
         "resourceId": resource_id,
     })
     rtnval = GraphQLRequestBody(
